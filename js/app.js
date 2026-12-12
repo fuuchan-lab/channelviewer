@@ -91,6 +91,24 @@ function notice(kind, message, detail) {
 }
 $('#notice').addEventListener('click', (e) => { e.currentTarget.hidden = true; });
 
+const HOURGLASS = '<span class="hourglass" aria-hidden="true">⏳</span>';
+
+/** ドライブの読み書きを待っている間の、砂時計つきの表示。戻り値の関数を呼ぶと消える（成功・失敗とも必ず呼ぶ） */
+const loadingJobs = new Map();
+function showLoading(message) {
+  const id = Symbol('loading');
+  loadingJobs.set(id, message);
+  renderLoading();
+  return () => { loadingJobs.delete(id); renderLoading(); };
+}
+function renderLoading() {
+  const el = $('#loading');
+  // 重なった時は、最後に始まった操作の説明を出す
+  const message = [...loadingJobs.values()].at(-1);
+  el.hidden = !message;
+  el.innerHTML = message ? `${HOURGLASS}${esc(message)}` : '';
+}
+
 /* ===================== 計算 ===================== */
 
 function growthOf(c) {
@@ -248,13 +266,17 @@ function renderAccountModal() {
   $('#accountEmail').textContent = account.email || '';
   const line = $('#syncLine');
   let text;
-  if (sync.status === 'syncing') text = '同期中…';
+  if (sync.status === 'syncing') text = 'Google ドライブに保存しています…';
   else if (!state.online) text = `オフラインです。ネットにつながると同期します${state.pending ? `（未同期 ${state.pending} 件）` : ''}。`;
   else if (sync.status === 'error') text = `同期に失敗しました${state.pending ? `（未同期 ${state.pending} 件）` : ''}。詳細: ${sync.error}`;
   else if (state.pending) text = `未同期の変更が ${state.pending} 件あります。`;
   else if (sync.lastAt) text = `同期済み（${new Date(sync.lastAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}）`;
   else text = '同期の準備中…';
-  line.textContent = text;
+  // 保存中は砂時計つきで表示する
+  const busy = sync.status === 'syncing' && state.online;
+  if (busy) line.innerHTML = `${HOURGLASS}${esc(text)}`;
+  else line.textContent = text;
+  line.classList.toggle('loading-banner', busy);
   line.classList.toggle('error', sync.status === 'error');
   $('#syncNowButton').disabled = sync.status === 'syncing' || !state.online;
 }
@@ -346,6 +368,7 @@ function setConnecting(v) { state.connecting = v; renderAuth(); }
 /** ログインしてドライブのデータを読み込む。成功したら true */
 async function connect(prompt = null, restoring = false) {
   setConnecting(true);
+  let hideLoading = null;
   try {
     if (restoring) {
       // 前回のトークンが有効ならそれを使う（サードパーティCookieを止めるブラウザでは無言の再取得が失敗するため）
@@ -354,6 +377,8 @@ async function connect(prompt = null, restoring = false) {
       // ボタン操作の直後なので、await を挟まずにここでポップアップを開く
       await drive.getAccessToken(true, prompt);
     }
+    // ログインの画面が終わってから、ドライブの読み込みを待つ間だけ砂時計を出す
+    hideLoading = showLoading('Google ドライブからチャンネルリストと設定を読み込んでいます。この画面のままお待ちください…');
     const info = await drive.fetchUserInfo();
     drive.setSession(true);
     state.account = info;
@@ -385,6 +410,7 @@ async function connect(prompt = null, restoring = false) {
     }
     return false;
   } finally {
+    hideLoading?.();
     setConnecting(false);
   }
 }
